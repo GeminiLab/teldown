@@ -18,7 +18,10 @@ fn builds_user_year_month_directory() {
     )
     .unwrap();
 
-    assert_eq!(output.dir, dir.path().join("123456").join("2026").join("07"));
+    assert_eq!(
+        output.dir,
+        dir.path().join("123456").join("2026").join("07")
+    );
     assert_eq!(output.file_name, "clip.mp4");
     assert_eq!(output.path, output.dir.join("clip.mp4"));
     assert!(output.dir.exists());

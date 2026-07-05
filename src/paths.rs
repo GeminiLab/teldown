@@ -31,7 +31,8 @@ pub fn plan_output_path(
         .join(user_id.to_string())
         .join(format!("{:04}", created_at.year()))
         .join(format!("{:02}", created_at.month()));
-    std::fs::create_dir_all(&dir).with_context(|| format!("create output dir {}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("create output dir {}", dir.display()))?;
 
     let desired = desired_file_name(task_id, media_kind, mime_type, original_file_name);
     let (file_name, path) = unique_path(&dir, &desired);
@@ -88,7 +89,10 @@ fn desired_file_name(
             MediaKindForPath::Video => "video",
             MediaKindForPath::Document => "document",
         };
-        format!("{prefix}_{task_id}.{}", extension_for(mime_type, media_kind))
+        format!(
+            "{prefix}_{task_id}.{}",
+            extension_for(mime_type, media_kind)
+        )
     })
 }
 

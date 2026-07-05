@@ -164,7 +164,9 @@ pub async fn insert_task(pool: &SqlitePool, task: NewTask) -> anyhow::Result<Tas
     .context("insert task")?
     .last_insert_rowid();
 
-    get_task_by_id(pool, id).await?.ok_or_else(|| anyhow!("inserted task not found: {id}"))
+    get_task_by_id(pool, id)
+        .await?
+        .ok_or_else(|| anyhow!("inserted task not found: {id}"))
 }
 
 pub async fn list_user_tasks(
@@ -324,7 +326,8 @@ pub async fn record_failure(
     .await
     .context("insert task error")?;
 
-    let retry_allowed = error_kind != "file_too_large_remote_api" && attempt < i64::from(max_retries);
+    let retry_allowed =
+        error_kind != "file_too_large_remote_api" && attempt < i64::from(max_retries);
     let status = if retry_allowed {
         TaskStatus::RetryPending
     } else {

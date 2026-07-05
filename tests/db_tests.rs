@@ -69,16 +69,32 @@ async fn records_retry_then_failure() {
     let task = insert_task(&pool, new_task(100, 1, 10)).await.unwrap();
     let claimed = claim_next_task(&pool, 20).await.unwrap().unwrap();
 
-    let retry = record_failure(&pool, claimed.id, "download_http", "timeout", 2, &[60, 300], 30)
-        .await
-        .unwrap();
+    let retry = record_failure(
+        &pool,
+        claimed.id,
+        "download_http",
+        "timeout",
+        2,
+        &[60, 300],
+        30,
+    )
+    .await
+    .unwrap();
     assert_eq!(retry.status, TaskStatus::RetryPending);
     assert_eq!(retry.retry_count, 1);
     assert_eq!(retry.next_retry_at, Some(90));
 
-    let failed = record_failure(&pool, task.id, "download_http", "timeout again", 2, &[60, 300], 91)
-        .await
-        .unwrap();
+    let failed = record_failure(
+        &pool,
+        task.id,
+        "download_http",
+        "timeout again",
+        2,
+        &[60, 300],
+        91,
+    )
+    .await
+    .unwrap();
     assert_eq!(failed.status, TaskStatus::Failed);
     assert_eq!(failed.retry_count, 2);
     assert_eq!(failed.next_retry_at, None);

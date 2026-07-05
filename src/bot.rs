@@ -43,8 +43,11 @@ pub async fn handle_message(bot: Bot, msg: Message, pool: SqlitePool) -> Respons
             Ok(task) => inserted.push(task),
             Err(error) => {
                 tracing::error!(error = %error, "failed to insert media task");
-                bot.send_message(msg.chat.id, "Failed to add download task. Check server logs.")
-                    .await?;
+                bot.send_message(
+                    msg.chat.id,
+                    "Failed to add download task. Check server logs.",
+                )
+                .await?;
                 return Ok(());
             }
         }
@@ -107,7 +110,10 @@ fn parse_command_text(text: &str) -> ParsedCommand {
     match without_bot {
         "/status" => ParsedCommand::Status,
         "/tasks" => ParsedCommand::Tasks {
-            page: args.first().and_then(|value| value.parse().ok()).unwrap_or(1),
+            page: args
+                .first()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1),
         },
         "/task" => args
             .first()
@@ -169,9 +175,8 @@ fn error_reply(error: anyhow::Error) -> String {
 }
 
 pub fn build_bot(token: &str, api_base_url: &str) -> anyhow::Result<Bot> {
-    let url = reqwest::Url::parse(api_base_url).with_context(|| {
-        format!("invalid Telegram Bot API base URL: {api_base_url}")
-    })?;
+    let url = reqwest::Url::parse(api_base_url)
+        .with_context(|| format!("invalid Telegram Bot API base URL: {api_base_url}"))?;
     Ok(Bot::new(token).set_api_url(url))
 }
 

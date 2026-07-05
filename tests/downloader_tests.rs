@@ -121,7 +121,9 @@ impl FileDownloader for FakeDownloader {
 #[tokio::test]
 async fn fails_remote_oversized_file_without_retry() {
     let pool = test_pool().await;
-    let task = insert_task(&pool, new_task(Some(21 * 1024 * 1024))).await.unwrap();
+    let task = insert_task(&pool, new_task(Some(21 * 1024 * 1024)))
+        .await
+        .unwrap();
     let output = tempfile::tempdir().unwrap();
     let downloader = Arc::new(FakeDownloader::default());
     let telegram = FakeTelegram {
@@ -131,9 +133,14 @@ async fn fails_remote_oversized_file_without_retry() {
         },
     };
 
-    process_one_task(&pool, &config(output.path().to_path_buf(), false), &telegram, downloader)
-        .await
-        .unwrap();
+    process_one_task(
+        &pool,
+        &config(output.path().to_path_buf(), false),
+        &telegram,
+        downloader,
+    )
+    .await
+    .unwrap();
 
     let updated = get_user_task(&pool, 100, task.id).await.unwrap().unwrap();
     assert_eq!(updated.status, TaskStatus::Failed);
@@ -158,9 +165,14 @@ async fn prefers_readable_local_file_in_local_mode() {
         },
     };
 
-    process_one_task(&pool, &config(output.path().to_path_buf(), true), &telegram, downloader.clone())
-        .await
-        .unwrap();
+    process_one_task(
+        &pool,
+        &config(output.path().to_path_buf(), true),
+        &telegram,
+        downloader.clone(),
+    )
+    .await
+    .unwrap();
 
     let updated = get_user_task(&pool, 100, task.id).await.unwrap().unwrap();
     assert_eq!(updated.status, TaskStatus::Completed);
@@ -184,9 +196,14 @@ async fn falls_back_to_http_when_local_path_unreadable() {
         },
     };
 
-    process_one_task(&pool, &config(output.path().to_path_buf(), true), &telegram, downloader.clone())
-        .await
-        .unwrap();
+    process_one_task(
+        &pool,
+        &config(output.path().to_path_buf(), true),
+        &telegram,
+        downloader.clone(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(downloader.local_copies(), 0);
     assert_eq!(downloader.http_downloads(), 1);
@@ -206,9 +223,14 @@ async fn records_retry_for_transient_download_error() {
         },
     };
 
-    process_one_task(&pool, &config(output.path().to_path_buf(), false), &telegram, downloader)
-        .await
-        .unwrap();
+    process_one_task(
+        &pool,
+        &config(output.path().to_path_buf(), false),
+        &telegram,
+        downloader,
+    )
+    .await
+    .unwrap();
 
     let updated = get_user_task(&pool, 100, task.id).await.unwrap().unwrap();
     assert_eq!(updated.status, TaskStatus::RetryPending);

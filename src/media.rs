@@ -150,7 +150,10 @@ fn forward_origin_info(origin: Option<&MessageOrigin>) -> Option<ForwardOriginIn
         MessageOrigin::User { sender_user, .. } => Some(ForwardOriginInfo {
             origin_type: "user".to_string(),
             origin_id: Some(sender_user.id.0 as i64),
-            origin_name: Some(display_name(&sender_user.first_name, sender_user.last_name.as_deref())),
+            origin_name: Some(display_name(
+                &sender_user.first_name,
+                sender_user.last_name.as_deref(),
+            )),
         }),
         MessageOrigin::HiddenUser {
             sender_user_name, ..
@@ -207,8 +210,14 @@ impl CandidateBase {
             chat_id: self.chat_id,
             message_id: self.message_id,
             media_group_id: self.media_group_id,
-            forward_origin_type: self.forward_origin.as_ref().map(|origin| origin.origin_type.clone()),
-            forward_origin_id: self.forward_origin.as_ref().and_then(|origin| origin.origin_id),
+            forward_origin_type: self
+                .forward_origin
+                .as_ref()
+                .map(|origin| origin.origin_type.clone()),
+            forward_origin_id: self
+                .forward_origin
+                .as_ref()
+                .and_then(|origin| origin.origin_id),
             forward_origin_name: self.forward_origin.and_then(|origin| origin.origin_name),
             telegram_file_id,
             telegram_file_unique_id,
@@ -241,9 +250,18 @@ mod tests {
 
     #[test]
     fn infers_extension_from_mime() {
-        assert_eq!(extension_for_mime(Some("image/jpeg"), MediaKind::Document), "jpg");
-        assert_eq!(extension_for_mime(Some("image/png"), MediaKind::Document), "png");
-        assert_eq!(extension_for_mime(Some("video/mp4"), MediaKind::Video), "mp4");
+        assert_eq!(
+            extension_for_mime(Some("image/jpeg"), MediaKind::Document),
+            "jpg"
+        );
+        assert_eq!(
+            extension_for_mime(Some("image/png"), MediaKind::Document),
+            "png"
+        );
+        assert_eq!(
+            extension_for_mime(Some("video/mp4"), MediaKind::Video),
+            "mp4"
+        );
         assert_eq!(extension_for_mime(None, MediaKind::Photo), "jpg");
         assert_eq!(extension_for_mime(None, MediaKind::Document), "bin");
     }

@@ -43,8 +43,8 @@ impl TelegramFileClient for Bot {
             self,
             teloxide::types::FileId(file_id.to_string()),
         )
-            .await
-            .context("Telegram getFile failed")?;
+        .await
+        .context("Telegram getFile failed")?;
         Ok(TelegramFile {
             path: file.path,
             size: Some(i64::from(file.meta.size)),
@@ -233,7 +233,13 @@ where
             downloader.copy_local(&local_path, &part_path).await?;
             tokio::fs::rename(&part_path, &output.path)
                 .await
-                .with_context(|| format!("rename {} to {}", part_path.display(), output.path.display()))?;
+                .with_context(|| {
+                    format!(
+                        "rename {} to {}",
+                        part_path.display(),
+                        output.path.display()
+                    )
+                })?;
             return Ok(output_tuple(output));
         }
     }
@@ -242,7 +248,13 @@ where
     downloader.download_http(url.as_str(), &part_path).await?;
     tokio::fs::rename(&part_path, &output.path)
         .await
-        .with_context(|| format!("rename {} to {}", part_path.display(), output.path.display()))?;
+        .with_context(|| {
+            format!(
+                "rename {} to {}",
+                part_path.display(),
+                output.path.display()
+            )
+        })?;
     Ok(output_tuple(output))
 }
 
@@ -264,7 +276,14 @@ where
             let downloader = Arc::clone(&downloader);
             tokio::spawn(async move {
                 loop {
-                    match process_one_task(&pool, &config, telegram.as_ref(), Arc::clone(&downloader)).await {
+                    match process_one_task(
+                        &pool,
+                        &config,
+                        telegram.as_ref(),
+                        Arc::clone(&downloader),
+                    )
+                    .await
+                    {
                         Ok(true) => {}
                         Ok(false) => sleep(Duration::from_secs(2)).await,
                         Err(error) => {
@@ -312,7 +331,8 @@ fn classify_error(error: &anyhow::Error) -> &'static str {
         "local_file"
     } else if message.contains("database") {
         "database"
-    } else if message.contains("create") || message.contains("rename") || message.contains("write") {
+    } else if message.contains("create") || message.contains("rename") || message.contains("write")
+    {
         "filesystem"
     } else {
         "download_http"
