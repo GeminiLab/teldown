@@ -1,1 +1,7 @@
 .worktrees/
+/target/
+*.db
+*.db-shm
+*.db-wal
+/downloads/
+/.sqlx/
