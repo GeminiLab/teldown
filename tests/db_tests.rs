@@ -1,6 +1,7 @@
 use teldown::db::{
     claim_next_task, count_task_errors, get_user_task, init_pool, insert_task, list_user_tasks,
-    record_failure, recover_stale_downloading, run_migrations, NewTask, TaskStatus,
+    mark_completed, record_failure, recover_stale_downloading, reset_failed_task_for_retry,
+    run_migrations, NewTask, RetryPolicy, TaskStatus,
 };
 
 async fn test_pool() -> sqlx::SqlitePool {
@@ -31,6 +32,14 @@ fn new_task(user_id: i64, message_id: i64, created_at: i64) -> NewTask {
         original_file_name: Some(format!("video-{message_id}.mp4")),
         file_size: Some(1024),
         created_at,
+    }
+}
+
+fn retry_policy(max_retries: u32) -> RetryPolicy {
+    RetryPolicy {
+        max_retries,
+        initial_delay_seconds: 60,
+        max_delay_seconds: 3600,
     }
 }
 
@@ -68,37 +77,122 @@ async fn records_retry_then_failure() {
     let pool = test_pool().await;
     let task = insert_task(&pool, new_task(100, 1, 10)).await.unwrap();
     let claimed = claim_next_task(&pool, 20).await.unwrap().unwrap();
+    let policy = retry_policy(1);
 
-    let retry = record_failure(
-        &pool,
-        claimed.id,
-        "download_http",
-        "timeout",
-        2,
-        &[60, 300],
-        30,
-    )
-    .await
-    .unwrap();
+    let retry = record_failure(&pool, claimed.id, "download_http", "timeout", policy, 30)
+        .await
+        .unwrap();
     assert_eq!(retry.status, TaskStatus::RetryPending);
     assert_eq!(retry.retry_count, 1);
     assert_eq!(retry.next_retry_at, Some(90));
 
-    let failed = record_failure(
-        &pool,
-        task.id,
-        "download_http",
-        "timeout again",
-        2,
-        &[60, 300],
-        91,
-    )
-    .await
-    .unwrap();
+    let failed = record_failure(&pool, task.id, "download_http", "timeout again", policy, 91)
+        .await
+        .unwrap();
     assert_eq!(failed.status, TaskStatus::Failed);
     assert_eq!(failed.retry_count, 2);
     assert_eq!(failed.next_retry_at, None);
     assert_eq!(count_task_errors(&pool, task.id).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn clears_next_retry_at_after_retry_is_claimed_and_completed() {
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(100, 1, 10)).await.unwrap();
+    let retry = record_failure(
+        &pool,
+        task.id,
+        "download_http",
+        "timeout",
+        retry_policy(3),
+        30,
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry.next_retry_at, Some(90));
+
+    let claimed = claim_next_task(&pool, 90).await.unwrap().expect("claim");
+    assert_eq!(claimed.status, TaskStatus::Downloading);
+    assert_eq!(claimed.next_retry_at, None);
+
+    let completed = mark_completed(&pool, task.id, "/out", "video.mp4", "/out/video.mp4", 100)
+        .await
+        .unwrap();
+    assert_eq!(completed.status, TaskStatus::Completed);
+    assert_eq!(completed.next_retry_at, None);
+}
+
+#[tokio::test]
+async fn retry_delay_doubles_until_maximum() {
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(100, 1, 10)).await.unwrap();
+    let policy = RetryPolicy {
+        max_retries: 12,
+        initial_delay_seconds: 60,
+        max_delay_seconds: 180,
+    };
+
+    let first = record_failure(&pool, task.id, "download_http", "1", policy, 100)
+        .await
+        .unwrap();
+    assert_eq!(first.next_retry_at, Some(160));
+
+    let second = record_failure(&pool, task.id, "download_http", "2", policy, 200)
+        .await
+        .unwrap();
+    assert_eq!(second.next_retry_at, Some(320));
+
+    let third = record_failure(&pool, task.id, "download_http", "3", policy, 300)
+        .await
+        .unwrap();
+    assert_eq!(third.next_retry_at, Some(480));
+
+    let fourth = record_failure(&pool, task.id, "download_http", "4", policy, 400)
+        .await
+        .unwrap();
+    assert_eq!(fourth.next_retry_at, Some(580));
+}
+
+#[tokio::test]
+async fn resets_failed_task_for_retry_without_deleting_error_log() {
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(100, 1, 10)).await.unwrap();
+    record_failure(
+        &pool,
+        task.id,
+        "download_http",
+        "timeout",
+        retry_policy(0),
+        30,
+    )
+    .await
+    .unwrap();
+
+    let reset = reset_failed_task_for_retry(&pool, 100, task.id, 40)
+        .await
+        .unwrap()
+        .expect("failed task should reset");
+
+    assert_eq!(reset.status, TaskStatus::Queued);
+    assert_eq!(reset.retry_count, 0);
+    assert_eq!(reset.next_retry_at, None);
+    assert_eq!(reset.updated_at, 40);
+    assert_eq!(count_task_errors(&pool, task.id).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn does_not_reset_unowned_or_non_failed_task() {
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(100, 1, 10)).await.unwrap();
+
+    assert!(reset_failed_task_for_retry(&pool, 200, task.id, 40)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(reset_failed_task_for_retry(&pool, 100, task.id, 40)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

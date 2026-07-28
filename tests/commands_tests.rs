@@ -1,9 +1,9 @@
 use teldown::commands::{
-    format_status, format_task_detail, format_task_list, load_task_detail, TaskDetail,
+    format_status, format_task_detail, format_task_list, load_task_detail, TaskDetail, TaskPage,
 };
 use teldown::db::{
     get_task_by_id, init_pool, insert_task, latest_task_error, record_failure, run_migrations,
-    NewTask, TaskSummary,
+    NewTask, RetryPolicy, TaskSummary,
 };
 
 async fn test_pool() -> sqlx::SqlitePool {
@@ -37,6 +37,14 @@ fn new_task(user_id: i64) -> NewTask {
     }
 }
 
+fn retry_policy(max_retries: u32) -> RetryPolicy {
+    RetryPolicy {
+        max_retries,
+        initial_delay_seconds: 60,
+        max_delay_seconds: 3600,
+    }
+}
+
 #[test]
 fn formats_status_summary() {
     let text = format_status(&TaskSummary {
@@ -61,10 +69,20 @@ async fn formats_task_list_page() {
     let pool = test_pool().await;
     let task = insert_task(&pool, new_task(100)).await.unwrap();
     let tasks = vec![get_task_by_id(&pool, task.id).await.unwrap().unwrap()];
+    let page = TaskPage {
+        tasks,
+        summary: TaskSummary {
+            queued: 1,
+            ..TaskSummary::default()
+        },
+        page: 1,
+        total_pages: 1,
+    };
 
-    let text = format_task_list(&tasks, 1);
-    assert!(text.contains("Tasks page 1"));
-    assert!(text.contains(&format!("#{}", task.id)));
+    let text = format_task_list(&page);
+    assert!(text.contains("Tasks page 1/1"));
+    assert!(text.contains("1 task(s) in total, 0 task(s) completed, 0 task(s) failed"));
+    assert!(text.contains(&format!("/task {}", task.id)));
     assert!(text.contains("clip.mp4"));
     assert!(text.contains("queued"));
 }
@@ -73,16 +91,47 @@ async fn formats_task_list_page() {
 async fn formats_task_detail_with_latest_error() {
     let pool = test_pool().await;
     let task = insert_task(&pool, new_task(100)).await.unwrap();
-    record_failure(&pool, task.id, "download_http", "timeout", 2, &[60], 10)
-        .await
-        .unwrap();
+    record_failure(
+        &pool,
+        task.id,
+        "download_http",
+        "timeout",
+        retry_policy(2),
+        10,
+    )
+    .await
+    .unwrap();
     let task = get_task_by_id(&pool, task.id).await.unwrap().unwrap();
     let latest_error = latest_task_error(&pool, task.id).await.unwrap();
 
     let text = format_task_detail(&TaskDetail { task, latest_error });
     assert!(text.contains("Task #"));
     assert!(text.contains("status: retry_pending"));
+    assert!(text.contains("next attempt: 1970-01-01 00:01:10 UTC"));
     assert!(text.contains("latest error: download_http - timeout"));
+}
+
+#[tokio::test]
+async fn formats_failed_task_detail_with_retry_command() {
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(100)).await.unwrap();
+    record_failure(
+        &pool,
+        task.id,
+        "download_http",
+        "timeout",
+        retry_policy(0),
+        10,
+    )
+    .await
+    .unwrap();
+    let task = get_task_by_id(&pool, task.id).await.unwrap().unwrap();
+    let task_id = task.id;
+    let latest_error = latest_task_error(&pool, task.id).await.unwrap();
+
+    let text = format_task_detail(&TaskDetail { task, latest_error });
+    assert!(text.contains("status: failed"));
+    assert!(text.contains(&format!("retry: /retry {task_id}")));
 }
 
 #[tokio::test]

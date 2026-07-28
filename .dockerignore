@@ -1,0 +1,10 @@
+.git
+.agents
+.codex
+.secrets
+target
+data
+downloads
+*.db
+*.db-shm
+*.db-wal

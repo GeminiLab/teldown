@@ -1,13 +1,17 @@
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use teldown::db::{
-    count_task_errors, get_user_task, init_pool, insert_task, run_migrations, NewTask, TaskStatus,
+    count_task_errors, get_user_task, init_pool, insert_task, latest_task_error, run_migrations,
+    NewTask, RetryPolicy, TaskStatus,
 };
 use teldown::downloader::{
-    process_one_task, DownloaderConfig, FileDownloader, TelegramFile, TelegramFileClient,
+    process_one_task, run_workers, DownloaderConfig, FileDownloader, TelegramFile,
+    TelegramFileClient,
 };
+use tokio_util::sync::CancellationToken;
 
 async fn test_pool() -> sqlx::SqlitePool {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -47,8 +51,11 @@ fn config(output_path: PathBuf, local_bot_api: bool) -> DownloaderConfig {
         bot_token: "123:abc".to_string(),
         local_bot_api,
         concurrency: 1,
-        max_retries: 2,
-        retry_delays_seconds: vec![60, 300],
+        retry_policy: RetryPolicy {
+            max_retries: 2,
+            initial_delay_seconds: 60,
+            max_delay_seconds: 3600,
+        },
         remote_file_limit_bytes: 20 * 1024 * 1024,
     }
 }
@@ -65,12 +72,56 @@ impl TelegramFileClient for FakeTelegram {
     }
 }
 
+struct FailingTelegram;
+
+#[async_trait]
+impl TelegramFileClient for FailingTelegram {
+    async fn get_file(&self, _file_id: &str) -> anyhow::Result<TelegramFile> {
+        Err(anyhow::anyhow!("Bad Request: file is too big"))
+            .map_err(|error| error.context("Telegram getFile failed"))
+    }
+}
+
+#[derive(Default)]
+struct SequenceTelegram {
+    files: Mutex<Vec<TelegramFile>>,
+    calls: Mutex<usize>,
+}
+
+impl SequenceTelegram {
+    fn new(files: Vec<TelegramFile>) -> Self {
+        let mut reversed = files;
+        reversed.reverse();
+        Self {
+            files: Mutex::new(reversed),
+            calls: Mutex::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+#[async_trait]
+impl TelegramFileClient for SequenceTelegram {
+    async fn get_file(&self, _file_id: &str) -> anyhow::Result<TelegramFile> {
+        *self.calls.lock().unwrap() += 1;
+        self.files
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("no file response queued"))
+    }
+}
+
 #[derive(Default)]
 struct FakeDownloader {
     readable: Mutex<HashMap<PathBuf, bool>>,
     local_copies: Mutex<usize>,
     http_downloads: Mutex<usize>,
     fail_http: Mutex<bool>,
+    fail_next_local_not_found: Mutex<bool>,
 }
 
 impl FakeDownloader {
@@ -89,6 +140,10 @@ impl FakeDownloader {
     fn fail_http(&self) {
         *self.fail_http.lock().unwrap() = true;
     }
+
+    fn fail_next_local_not_found(&self) {
+        *self.fail_next_local_not_found.lock().unwrap() = true;
+    }
 }
 
 #[async_trait]
@@ -104,6 +159,10 @@ impl FileDownloader for FakeDownloader {
 
     async fn copy_local(&self, _source: &Path, destination_part: &Path) -> anyhow::Result<()> {
         *self.local_copies.lock().unwrap() += 1;
+        if *self.fail_next_local_not_found.lock().unwrap() {
+            *self.fail_next_local_not_found.lock().unwrap() = false;
+            return Err(io::Error::new(io::ErrorKind::NotFound, "source disappeared").into());
+        }
         tokio::fs::write(destination_part, b"local").await?;
         Ok(())
     }
@@ -236,4 +295,100 @@ async fn records_retry_for_transient_download_error() {
     assert_eq!(updated.status, TaskStatus::RetryPending);
     assert_eq!(updated.retry_count, 1);
     assert_eq!(updated.next_retry_at, Some(updated.updated_at + 60));
+}
+
+#[tokio::test]
+async fn records_full_error_chain_for_get_file_failures() {
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(Some(1024))).await.unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let downloader = Arc::new(FakeDownloader::default());
+
+    process_one_task(
+        &pool,
+        &config(output.path().to_path_buf(), false),
+        &FailingTelegram,
+        downloader,
+    )
+    .await
+    .unwrap();
+
+    let latest_error = latest_task_error(&pool, task.id)
+        .await
+        .unwrap()
+        .expect("task error");
+    assert!(latest_error
+        .error_message
+        .contains("Telegram getFile failed"));
+    assert!(latest_error
+        .error_message
+        .contains("Bad Request: file is too big"));
+}
+
+#[tokio::test]
+async fn workers_stop_when_cancelled() {
+    let pool = test_pool().await;
+    let output = tempfile::tempdir().unwrap();
+    let downloader = Arc::new(FakeDownloader::default());
+    let telegram = Arc::new(FakeTelegram {
+        file: TelegramFile {
+            path: "videos/file.mp4".to_string(),
+            size: Some(1024),
+        },
+    });
+    let shutdown = CancellationToken::new();
+
+    let workers = run_workers(
+        pool,
+        config(output.path().to_path_buf(), false),
+        telegram,
+        downloader,
+        shutdown.clone(),
+    );
+    shutdown.cancel();
+
+    for worker in workers {
+        tokio::time::timeout(std::time::Duration::from_secs(1), worker)
+            .await
+            .expect("worker should stop after cancellation")
+            .expect("worker task should not panic");
+    }
+}
+
+#[tokio::test]
+async fn retries_get_file_when_readable_local_source_disappears_during_copy() {
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(Some(1024))).await.unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let first_source = output.path().join("first-source.mp4");
+    let second_source = output.path().join("second-source.mp4");
+    let downloader = Arc::new(FakeDownloader::default());
+    downloader.set_readable(first_source.clone(), true);
+    downloader.set_readable(second_source.clone(), true);
+    downloader.fail_next_local_not_found();
+    let telegram = SequenceTelegram::new(vec![
+        TelegramFile {
+            path: first_source.display().to_string(),
+            size: Some(1024),
+        },
+        TelegramFile {
+            path: second_source.display().to_string(),
+            size: Some(1024),
+        },
+    ]);
+
+    process_one_task(
+        &pool,
+        &config(output.path().to_path_buf(), true),
+        &telegram,
+        downloader.clone(),
+    )
+    .await
+    .unwrap();
+
+    let updated = get_user_task(&pool, 100, task.id).await.unwrap().unwrap();
+    assert_eq!(updated.status, TaskStatus::Completed);
+    assert_eq!(telegram.calls(), 2);
+    assert_eq!(downloader.local_copies(), 2);
+    assert_eq!(downloader.http_downloads(), 0);
 }

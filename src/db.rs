@@ -110,6 +110,24 @@ pub struct TaskErrorRecord {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    pub max_retries: u32,
+    pub initial_delay_seconds: i64,
+    pub max_delay_seconds: i64,
+}
+
+impl RetryPolicy {
+    pub fn delay_for_attempt(self, attempt: i64) -> i64 {
+        let initial = self.initial_delay_seconds.max(0);
+        let max = self.max_delay_seconds.max(initial);
+        let exponent = attempt.saturating_sub(1).min(62) as u32;
+        initial
+            .saturating_mul(2_i64.saturating_pow(exponent))
+            .min(max)
+    }
+}
+
 pub async fn init_pool(database_url: &str) -> anyhow::Result<SqlitePool> {
     let options = SqliteConnectOptions::from_str(database_url)
         .with_context(|| format!("invalid SQLite URL: {database_url}"))?
@@ -256,7 +274,7 @@ pub async fn summarize_user_tasks(pool: &SqlitePool, user_id: i64) -> anyhow::Re
 
 pub async fn claim_next_task(pool: &SqlitePool, now_ts: i64) -> anyhow::Result<Option<TaskRecord>> {
     let sql = format!(
-        "UPDATE tasks SET status = 'downloading', started_at = ?, updated_at = ? \
+        "UPDATE tasks SET status = 'downloading', next_retry_at = NULL, started_at = ?, updated_at = ? \
          WHERE id = (\
          SELECT id FROM tasks WHERE status = 'queued' OR (status = 'retry_pending' AND next_retry_at <= ?) \
          ORDER BY created_at ASC, id ASC LIMIT 1\
@@ -283,6 +301,7 @@ pub async fn mark_completed(
 ) -> anyhow::Result<TaskRecord> {
     let sql = format!(
         "UPDATE tasks SET status = ?, output_dir = ?, output_file_name = ?, output_path = ?, \
+         next_retry_at = NULL, \
          completed_at = ?, updated_at = ? WHERE id = ? RETURNING {TASK_COLUMNS}"
     );
     let row = sqlx::query(&sql)
@@ -305,8 +324,7 @@ pub async fn record_failure(
     task_id: i64,
     error_kind: &str,
     error_message: &str,
-    max_retries: u32,
-    retry_delays: &[i64],
+    retry_policy: RetryPolicy,
     now_ts: i64,
 ) -> anyhow::Result<TaskRecord> {
     let current = get_task_by_id(pool, task_id)
@@ -327,15 +345,14 @@ pub async fn record_failure(
     .context("insert task error")?;
 
     let retry_allowed =
-        error_kind != "file_too_large_remote_api" && attempt < i64::from(max_retries);
+        error_kind != "file_too_large_remote_api" && attempt <= i64::from(retry_policy.max_retries);
     let status = if retry_allowed {
         TaskStatus::RetryPending
     } else {
         TaskStatus::Failed
     };
     let next_retry_at = if retry_allowed {
-        let delay_index = (attempt - 1).max(0) as usize;
-        Some(now_ts + retry_delays.get(delay_index).copied().unwrap_or(1800))
+        Some(now_ts + retry_policy.delay_for_attempt(attempt))
     } else {
         None
     };
@@ -355,6 +372,28 @@ pub async fn record_failure(
         .context("update failed task")?;
 
     row_to_task(row)
+}
+
+pub async fn reset_failed_task_for_retry(
+    pool: &SqlitePool,
+    user_id: i64,
+    task_id: i64,
+    now_ts: i64,
+) -> anyhow::Result<Option<TaskRecord>> {
+    let sql = format!(
+        "UPDATE tasks SET status = 'queued', retry_count = 0, next_retry_at = NULL, \
+         started_at = NULL, updated_at = ? \
+         WHERE added_by_user_id = ? AND id = ? AND status = 'failed' RETURNING {TASK_COLUMNS}"
+    );
+    let row = sqlx::query(&sql)
+        .bind(now_ts)
+        .bind(user_id)
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .context("reset failed task for retry")?;
+
+    row.map(row_to_task).transpose()
 }
 
 pub async fn recover_stale_downloading(pool: &SqlitePool, now_ts: i64) -> anyhow::Result<u64> {

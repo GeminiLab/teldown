@@ -1,7 +1,8 @@
 use crate::db::{
-    get_user_task, latest_task_error, list_user_tasks, summarize_user_tasks, TaskErrorRecord,
-    TaskRecord, TaskStatus, TaskSummary,
+    get_user_task, latest_task_error, list_user_tasks, reset_failed_task_for_retry,
+    summarize_user_tasks, TaskErrorRecord, TaskRecord, TaskStatus, TaskSummary,
 };
+use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 use teloxide::utils::command::BotCommands;
 
@@ -14,6 +15,8 @@ pub enum Command {
     Tasks,
     #[command(description = "show one task by id")]
     Task(i64),
+    #[command(description = "retry a failed task by id")]
+    Retry(i64),
     #[command(description = "show this help")]
     Help,
 }
@@ -24,6 +27,14 @@ pub struct TaskDetail {
     pub latest_error: Option<TaskErrorRecord>,
 }
 
+#[derive(Debug, Clone)]
+pub struct TaskPage {
+    pub tasks: Vec<TaskRecord>,
+    pub summary: TaskSummary,
+    pub page: u32,
+    pub total_pages: u32,
+}
+
 pub async fn load_status(pool: &SqlitePool, user_id: i64) -> anyhow::Result<TaskSummary> {
     summarize_user_tasks(pool, user_id).await
 }
@@ -32,10 +43,19 @@ pub async fn load_task_page(
     pool: &SqlitePool,
     user_id: i64,
     page: u32,
-) -> anyhow::Result<Vec<TaskRecord>> {
+) -> anyhow::Result<TaskPage> {
     let safe_page = page.max(1);
+    let summary = summarize_user_tasks(pool, user_id).await?;
+    let total_pages = total_pages(summary_total(&summary), 10);
+    let safe_page = safe_page.min(total_pages);
     let offset = i64::from((safe_page - 1) * 10);
-    list_user_tasks(pool, user_id, 10, offset).await
+    let tasks = list_user_tasks(pool, user_id, 10, offset).await?;
+    Ok(TaskPage {
+        tasks,
+        summary,
+        page: safe_page,
+        total_pages,
+    })
 }
 
 pub async fn load_task_detail(
@@ -44,6 +64,19 @@ pub async fn load_task_detail(
     task_id: i64,
 ) -> anyhow::Result<Option<TaskDetail>> {
     let Some(task) = get_user_task(pool, user_id, task_id).await? else {
+        return Ok(None);
+    };
+    let latest_error = latest_task_error(pool, task.id).await?;
+    Ok(Some(TaskDetail { task, latest_error }))
+}
+
+pub async fn retry_failed_task(
+    pool: &SqlitePool,
+    user_id: i64,
+    task_id: i64,
+    now_ts: i64,
+) -> anyhow::Result<Option<TaskDetail>> {
+    let Some(task) = reset_failed_task_for_retry(pool, user_id, task_id, now_ts).await? else {
         return Ok(None);
     };
     let latest_error = latest_task_error(pool, task.id).await?;
@@ -62,15 +95,25 @@ pub fn format_status(summary: &TaskSummary) -> String {
     )
 }
 
-pub fn format_task_list(tasks: &[TaskRecord], page: u32) -> String {
-    if tasks.is_empty() {
-        return format!("Tasks page {}\nNo tasks found.", page.max(1));
+pub fn format_task_list(page: &TaskPage) -> String {
+    let mut lines = vec![
+        format!("Tasks page {}/{}", page.page, page.total_pages),
+        format!(
+            "{} task(s) in total, {} task(s) completed, {} task(s) failed",
+            summary_total(&page.summary),
+            page.summary.completed,
+            page.summary.failed
+        ),
+    ];
+
+    if page.tasks.is_empty() {
+        lines.push("No tasks found.".to_string());
+        return lines.join("\n");
     }
 
-    let mut lines = vec![format!("Tasks page {}", page.max(1))];
-    for task in tasks {
+    for task in &page.tasks {
         lines.push(format!(
-            "#{} [{}] {} ({})",
+            "/task {} [{}] {} ({})",
             task.id,
             status_text(task.status),
             task.original_file_name.as_deref().unwrap_or("<unnamed>"),
@@ -93,6 +136,15 @@ pub fn format_task_detail(detail: &TaskDetail) -> String {
         format!("retry count: {}", task.retry_count),
     ];
 
+    if task.status == TaskStatus::RetryPending {
+        if let Some(next_retry_at) = task.next_retry_at {
+            lines.push(format!(
+                "next attempt: {}",
+                format_timestamp_utc(next_retry_at)
+            ));
+        }
+    }
+
     if let Some(output_path) = &task.output_path {
         lines.push(format!("output: {output_path}"));
     }
@@ -102,6 +154,10 @@ pub fn format_task_detail(detail: &TaskDetail) -> String {
             "latest error: {} - {}",
             error.error_kind, error.error_message
         ));
+    }
+
+    if task.status == TaskStatus::Failed {
+        lines.push(format!("retry: /retry {}", task.id));
     }
 
     lines.join("\n")
@@ -132,4 +188,22 @@ fn human_size(size: Option<i64>) -> String {
     } else {
         format!("{} B", size as i64)
     }
+}
+
+fn summary_total(summary: &TaskSummary) -> i64 {
+    summary.queued
+        + summary.downloading
+        + summary.completed
+        + summary.retry_pending
+        + summary.failed
+}
+
+fn total_pages(total: i64, page_size: i64) -> u32 {
+    ((total.max(0) + page_size - 1) / page_size).max(1) as u32
+}
+
+fn format_timestamp_utc(timestamp: i64) -> String {
+    DateTime::<Utc>::from_timestamp(timestamp, 0)
+        .map(|value| value.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| timestamp.to_string())
 }

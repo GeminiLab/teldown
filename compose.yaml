@@ -1,0 +1,71 @@
+services:
+  bot-api:
+    build:
+      context: .
+      dockerfile: docker/bot-api/Dockerfile
+    command:
+      - /bin/sh
+      - -c
+      - |
+        export TELEGRAM_API_ID="$$(cat /run/secrets/telegram_api_id)"
+        export TELEGRAM_API_HASH="$$(cat /run/secrets/telegram_api_hash)"
+        exec /usr/local/bin/telegram-bot-api \
+          --local \
+          --http-ip-address=0.0.0.0 \
+          --http-port=8081 \
+          --dir=/var/lib/telegram-bot-api \
+          --temp-dir=/var/tmp/telegram-bot-api
+    secrets:
+      - telegram_api_id
+      - telegram_api_hash
+    volumes:
+      - bot_api_data:/var/lib/telegram-bot-api
+      - bot_api_temp:/var/tmp/telegram-bot-api
+    ports:
+      - "8081:8081"
+
+  bot:
+    build:
+      context: .
+      dockerfile: docker/bot/Dockerfile
+    command:
+      - --bot-token-file
+      - /run/secrets/bot_token
+      - --database-url
+      - sqlite:///data/db/teldown.db
+      - --output-path
+      - /data/downloads
+      - --api-base-url
+      - http://bot-api:8081
+      - --local-bot-api
+      - --shutdown-bot-api-action
+      - close
+    environment:
+      - RUST_LOG=info
+    depends_on:
+      - bot-api
+    secrets:
+      - bot_token
+    volumes:
+      - type: volume
+        source: bot_api_data
+        target: /var/lib/telegram-bot-api
+        read_only: true
+      - type: volume
+        source: bot_api_temp
+        target: /var/tmp/telegram-bot-api
+        read_only: true
+      - ./data/db:/data/db
+      - ./data/downloads:/data/downloads
+
+secrets:
+  bot_token:
+    file: .secrets/.bot_key
+  telegram_api_id:
+    file: .secrets/.api_id
+  telegram_api_hash:
+    file: .secrets/.api_hash
+
+volumes:
+  bot_api_data:
+  bot_api_temp:
