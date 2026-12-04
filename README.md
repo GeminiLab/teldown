@@ -9,19 +9,19 @@ Rust Telegram bot for downloading images and videos from messages users send or 
 - Downloads in background workers instead of blocking message handling.
 - Writes files under `<OUTPUT_PATH>/<USER_ID>/<YEAR>/<MONTH>/`.
 - Resolves duplicate filenames with suffixes such as `clip (1).mp4`.
-- Records failed attempts in `task_errors` and retries with fixed delays.
+- Records each failed attempt in `task_errors` and retries with configurable exponential backoff.
 - Lets users query only their own tasks.
-- Does not proactively notify users when downloads complete or fail.
+- Queues supported media without sending an acknowledgement; it does not proactively notify users when downloads complete or fail.
 
 ## Telegram API Modes
 
-Default remote Bot API mode is useful for development and small files:
+Default remote Bot API mode is useful for development and small files. In remote mode, tasks with a known file size larger than 20 MiB fail without retrying.
 
 ```bash
 TELOXIDE_TOKEN="$(cat .secrets/.bot_key)" teldown
 ```
 
-Telegram's remote Bot API file download path is treated as limited to 20 MB. For larger videos, run a Local Bot API Server and start `teldown` with Local mode:
+For larger videos, run a Local Bot API Server and start `teldown` with Local mode:
 
 ```bash
 teldown \
@@ -32,9 +32,11 @@ teldown \
   --shutdown-bot-api-action close
 ```
 
-In Local mode, the bot first tries to copy the absolute local path returned by `getFile`. If that path is not readable by the bot process, it falls back to the configured server's `/file/bot<TOKEN>/<file_path>` endpoint. If a readable local path disappears during copy because TDLib's storage optimizer cleaned it, the bot calls `getFile` once more and retries the local copy.
+In Local mode, the bot tries to copy the path returned by `getFile` when it is absolute and `is_file()` succeeds. If the path is relative or that check fails, it falls back to the configured server's `/file/bot<TOKEN>/<file_path>` endpoint. The check identifies a regular file but does not verify read permissions.
 
-The Local Bot API Server owns its `--dir` and `--temp-dir` contents. Do not move or delete files returned by `getFile`; the bot only copies them. TDLib enables a background storage optimizer in Bot API Server mode, so cache files can be removed later based on TDLib's size/count/time thresholds. Treat the cache as transient and keep teldown's output directory separate.
+If the first copy attempt fails with `NotFound` (for example, because TDLib's storage optimizer removed the source), the bot calls `getFile` once more and repeats the source selection above. Any other copy failure, including a repeated `NotFound` or a permission error, is recorded and handled by the normal task retry policy.
+
+The Local Bot API Server owns its `--dir` and `--temp-dir` contents. Do not move or delete files returned by `getFile`; the bot only copies them. TDLib enables a background storage optimizer in Bot API Server mode, so cache files can be removed later. Treat the cache as transient and keep teldown's output directory separate.
 
 Shutdown behavior is explicit:
 
@@ -56,17 +58,21 @@ Shutdown behavior is explicit:
 --api-base-url <URL>              Bot API base URL, default https://api.telegram.org
 --local-bot-api                   Enable Local Bot API Server behavior
 --concurrency <N>                 Downloader worker count, default 2
---max-retries <N>                 Maximum attempts per task, default 3
+--max-retries <N>                 Automatic retries after the initial attempt, default 12
+--retry-initial-seconds <N>       Initial retry delay in seconds, clamped to at least 0; default 60
+--retry-max-seconds <N>           Retry delay cap, raised to at least the initial delay; default 3600
 --shutdown-bot-api-action <MODE>  none, close, or logout; default close
 ```
+
+Retry delays double after each failed attempt. The effective initial delay is `max(0, --retry-initial-seconds)`, and the effective cap is `max(initial delay, --retry-max-seconds)`. For example, an initial delay of 120 seconds and a configured cap of 60 seconds produce a delay of 120 seconds for every retry. With the defaults, delays are 60, 120, 240 seconds, and so on up to one hour. `--max-retries 12` allows up to twelve retries after the initial attempt. `/retry <id>` manually requeues one of your failed tasks and resets its retry count; its previous error records are kept.
+
+The bot token can come from `--bot-token`, `TELOXIDE_TOKEN`, or `--bot-token-file`; a non-empty CLI/environment token takes precedence over the token file. Prefer the token file or environment variable to avoid exposing the token in process arguments.
 
 Logs use `tracing` and can be filtered with `RUST_LOG`:
 
 ```bash
 RUST_LOG=info teldown --bot-token "$TELOXIDE_TOKEN"
 ```
-
-Prefer `--bot-token-file` or `TELOXIDE_TOKEN` over putting the token in command-line arguments. Passing `--bot-token "$(cat .secrets/.bot_key)"` avoids shell history in many shells but still exposes the token in process argv.
 
 ## Docker Compose
 
@@ -76,7 +82,7 @@ The repository includes a two-container Local Bot API deployment:
 docker compose up --build
 ```
 
-Expected secret files:
+Provide these files before starting Compose:
 
 ```text
 .secrets/.bot_key
@@ -84,12 +90,7 @@ Expected secret files:
 .secrets/.api_hash
 ```
 
-`compose.yaml` runs:
-
-- `bot-api`: Telegram Bot API Server with `--local`, `--dir=/var/lib/telegram-bot-api`, and `--temp-dir=/var/tmp/telegram-bot-api`.
-- `bot`: teldown pointed at `http://bot-api:8081`.
-
-The Bot API Server data and temp volumes are mounted into the bot container at the same absolute paths and as read-only. This lets teldown copy absolute `getFile` paths without being able to mutate TDLib-owned cache files. teldown writes SQLite data under `./data/db` and completed downloads under `./data/downloads`.
+`bot-api` runs Telegram's Bot API Server in local mode. `bot` connects to `http://bot-api:8081`, reads the bot token from the Compose secret, stores SQLite data in `./data/db`, and writes completed downloads to `./data/downloads`. The Bot API data and temporary volumes are mounted read-only in the bot container at the same absolute paths used by the server, so teldown can copy files returned by `getFile` without changing the server-owned cache.
 
 ## Output Layout
 
@@ -111,16 +112,22 @@ downloads/123456789/2026/07/clip (1).mp4
 ## Commands
 
 ```text
-/status       Show task counts by status and recent error count
-/tasks        Show the latest 10 tasks
-/tasks 2      Show page 2 of recent tasks
-/task <id>    Show one task with output path, retry count, and latest error
+/status       Show your task counts by status and total recorded errors
+/tasks        Show your latest tasks, eight per page, with inline task and page buttons
+/tasks 2      Show page 2 (pages are ordered newest first)
+/task <id>    Show one of your tasks, including output path and latest error
+/retry <id>   Retry one of your failed tasks
 /help         Show available commands
+/start        Show the help text
 ```
+
+The `/tasks` page includes up to eight numbered task buttons and a navigation row for moving one or ten pages, or opening larger backward/forward jumps. Selecting a task opens its details; the detail buttons refresh it, return to its `/tasks` page, and offer retry when the task has failed. Task lists, details, and retries are scoped to the user who added the task.
+
+The bot replies to unsupported media in private chats, but stays quiet about unsupported messages in groups. Successfully queued media messages receive no acknowledgement.
 
 ## Development
 
-Run migrations and tests through the normal binary/test flow:
+Run tests and lint checks with:
 
 ```bash
 cargo test

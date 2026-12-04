@@ -223,6 +223,30 @@ pub async fn get_user_task(
     row.map(row_to_task).transpose()
 }
 
+pub async fn count_user_tasks_before_or_at_task(
+    pool: &SqlitePool,
+    user_id: i64,
+    task: &TaskRecord,
+) -> anyhow::Result<i64> {
+    let row = sqlx::query(
+        r#"
+        SELECT COUNT(*) AS count
+        FROM tasks
+        WHERE added_by_user_id = ?
+          AND (created_at > ? OR (created_at = ? AND id >= ?))
+        "#,
+    )
+    .bind(user_id)
+    .bind(task.created_at)
+    .bind(task.created_at)
+    .bind(task.id)
+    .fetch_one(pool)
+    .await
+    .context("count user tasks before or at task")?;
+
+    row.try_get("count").context("read task page position")
+}
+
 pub async fn get_task_by_id(pool: &SqlitePool, task_id: i64) -> anyhow::Result<Option<TaskRecord>> {
     let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?");
     let row = sqlx::query(&sql)
