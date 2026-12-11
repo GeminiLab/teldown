@@ -1,31 +1,34 @@
-FROM alpine:latest
+FROM alpine:3.22 AS builder
 
-# Install the toolchain and native libraries required by the official
-# telegram-bot-api build. These packages are build-time dependencies; the image
-# intentionally stays simple for now so local rebuilds are easy to inspect.
-RUN apk update && \
-    apk upgrade && \
-    apk add alpine-sdk linux-headers git zlib-dev openssl-dev gperf cmake
+RUN apk add --no-cache alpine-sdk linux-headers git zlib-dev openssl-dev gperf cmake
 
-# Fetch the official Bot API Server source with TDLib submodules.
-RUN git config --global http.version HTTP/1.1 && \
-    git clone --depth 1 https://github.com/tdlib/telegram-bot-api.git /telegram-bot-api && \
-    cd /telegram-bot-api && \
-    git submodule update --init --recursive --depth 1 && \
-    rm -rf /telegram-bot-api/build && \
-    mkdir /telegram-bot-api/build
+COPY docker/bot-api/version.env /tmp/bot-api-version.env
+ARG BOT_API_VERSION
+RUN set -eu; \
+    expected_version="${BOT_API_VERSION:-}"; \
+    . /tmp/bot-api-version.env; \
+    if [ -n "$expected_version" ]; then test "$expected_version" = "$BOT_API_VERSION"; fi; \
+    git config --global http.version HTTP/1.1; \
+    git init /telegram-bot-api; \
+    git -C /telegram-bot-api remote add origin https://github.com/tdlib/telegram-bot-api.git; \
+    git -C /telegram-bot-api fetch --depth=1 origin "$BOT_API_COMMIT"; \
+    git -C /telegram-bot-api checkout --detach FETCH_HEAD; \
+    git -C /telegram-bot-api submodule update --init --recursive --depth 1; \
+    test "$(git -C /telegram-bot-api/td rev-parse HEAD)" = "$TDLIB_COMMIT"; \
+    mkdir /telegram-bot-api/build; \
+    cd /telegram-bot-api/build; \
+    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local ..; \
+    cmake --build . --target install; \
+    test -x /usr/local/bin/telegram-bot-api; \
+    /usr/local/bin/telegram-bot-api --help >/dev/null; \
+    rm -rf /telegram-bot-api
 
-# Build and install telegram-bot-api into /usr/local/bin.
-RUN cd /telegram-bot-api/build && \
-    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local .. && \
-    cmake --build . --target install && \
-    cd ../.. && \
-    ls -l /usr/local/bin/telegram-bot-api*
+FROM alpine:3.22
 
-# Drop source after installation to keep the runtime layer smaller.
-RUN rm -rf /telegram-bot-api
+RUN apk add --no-cache ca-certificates libstdc++ libgcc openssl zlib
 
-# Fail the image build early if the binary is missing or cannot start.
-RUN /usr/local/bin/telegram-bot-api --help
+COPY --from=builder /usr/local/bin/telegram-bot-api /usr/local/bin/telegram-bot-api
+
+RUN /usr/local/bin/telegram-bot-api --help >/dev/null
 
 CMD ["/usr/local/bin/telegram-bot-api"]

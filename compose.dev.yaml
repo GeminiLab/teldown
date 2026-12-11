@@ -1,0 +1,12 @@
+services:
+  bot-api:
+    image: teldown-bot-api:dev
+    build:
+      context: .
+      dockerfile: docker/bot-api/Dockerfile
+
+  bot:
+    image: teldown-bot:dev
+    build:
+      context: .
+      dockerfile: docker/bot/Dockerfile

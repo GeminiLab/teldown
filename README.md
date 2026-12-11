@@ -1,5 +1,8 @@
 # teldown
 
+> [!CAUTION]
+> This project is 100% AI-generated, no guarantees are made about its quality or correctness.
+
 Rust Telegram bot for downloading images and videos from messages users send or forward to the bot.
 
 ## Features
@@ -76,10 +79,17 @@ RUST_LOG=info teldown --bot-token "$TELOXIDE_TOKEN"
 
 ## Docker Compose
 
-The repository includes a two-container Local Bot API deployment:
+The default Compose configuration pulls the public GHCR images tagged `latest`:
 
 ```bash
-docker compose up --build
+docker compose pull
+docker compose up -d
+```
+
+For local development, layer `compose.dev.yaml` over the default file to build both images from the checked-out source:
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml up --build
 ```
 
 Provide these files before starting Compose:
@@ -91,6 +101,10 @@ Provide these files before starting Compose:
 ```
 
 `bot-api` runs Telegram's Bot API Server in local mode. `bot` connects to `http://bot-api:8081`, reads the bot token from the Compose secret, stores SQLite data in `./data/db`, and writes completed downloads to `./data/downloads`. The Bot API data and temporary volumes are mounted read-only in the bot container at the same absolute paths used by the server, so teldown can copy files returned by `getFile` without changing the server-owned cache.
+
+The workflow publishes when a `vMAJOR.MINOR.PATCH` tag with a lowercase ASCII `v` prefix is pushed; the first release tag is `v0.1.0`. Both images receive that version tag and `latest`. To pin a release instead of tracking `latest`, change the image tags in `compose.yaml` to the desired version. The Bot API source version and pinned source revisions are recorded in `docker/bot-api/version.env`.
+
+On the first successful publish, set both GHCR packages to Public in their package settings before pulling them without authentication.
 
 ## Output Layout
 

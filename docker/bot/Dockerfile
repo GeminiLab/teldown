@@ -14,4 +14,6 @@ RUN apt-get update && \
 
 COPY --from=builder /app/target/release/teldown /usr/local/bin/teldown
 
+RUN /usr/local/bin/teldown --help >/dev/null
+
 ENTRYPOINT ["/usr/local/bin/teldown"]
