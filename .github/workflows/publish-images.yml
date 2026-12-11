@@ -17,10 +17,10 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - image: ghcr.io/geminalab/teldown-bot
+          - image: ghcr.io/geminilab/teldown-bot
             dockerfile: docker/bot/Dockerfile
             cache_scope: teldown-bot
-          - image: ghcr.io/geminalab/teldown-bot-api
+          - image: ghcr.io/geminilab/teldown-bot-api
             dockerfile: docker/bot-api/Dockerfile
             cache_scope: teldown-bot-api
 

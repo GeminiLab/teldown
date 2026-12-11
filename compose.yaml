@@ -1,6 +1,6 @@
 services:
   bot-api:
-    image: ghcr.io/geminalab/teldown-bot-api:latest
+    image: ghcr.io/geminilab/teldown-bot-api:latest
     command:
       - /bin/sh
       - -c
@@ -23,7 +23,7 @@ services:
       - "8081:8081"
 
   bot:
-    image: ghcr.io/geminalab/teldown-bot:latest
+    image: ghcr.io/geminilab/teldown-bot:latest
     command:
       - --bot-token-file
       - /run/secrets/bot_token
