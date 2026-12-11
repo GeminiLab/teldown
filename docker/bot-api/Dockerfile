@@ -18,7 +18,7 @@ RUN set -eu; \
     mkdir /telegram-bot-api/build; \
     cd /telegram-bot-api/build; \
     cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local ..; \
-    cmake --build . --target install --parallel 2; \
+    cmake --build . --target install --parallel 4; \
     test -x /usr/local/bin/telegram-bot-api; \
     /usr/local/bin/telegram-bot-api --help >/dev/null; \
     rm -rf /telegram-bot-api
