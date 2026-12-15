@@ -1,4 +1,4 @@
-use anyhow::Context;
+use crate::ownership::OutputOwnership;
 use chrono::{DateTime, Datelike, Utc};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,11 @@ pub struct OutputPlan {
     pub path: PathBuf,
 }
 
+pub struct OutputDirectory<'a> {
+    pub path: &'a Path,
+    pub ownership: OutputOwnership,
+}
+
 pub fn plan_output_path(
     root: impl AsRef<Path>,
     user_id: i64,
@@ -26,22 +31,46 @@ pub fn plan_output_path(
     mime_type: Option<&str>,
     original_file_name: Option<&str>,
 ) -> anyhow::Result<OutputPlan> {
-    let dir = root
-        .as_ref()
-        .join(user_id.to_string())
-        .join(format!("{:04}", created_at.year()))
-        .join(format!("{:02}", created_at.month()));
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("create output dir {}", dir.display()))?;
+    OutputDirectory {
+        path: root.as_ref(),
+        ownership: OutputOwnership::default(),
+    }
+    .plan_output_path(
+        user_id,
+        created_at,
+        task_id,
+        media_kind,
+        mime_type,
+        original_file_name,
+    )
+}
 
-    let desired = desired_file_name(task_id, media_kind, mime_type, original_file_name);
-    let (file_name, path) = unique_path(&dir, &desired);
+impl OutputDirectory<'_> {
+    pub fn plan_output_path(
+        &self,
+        user_id: i64,
+        created_at: DateTime<Utc>,
+        task_id: i64,
+        media_kind: MediaKindForPath,
+        mime_type: Option<&str>,
+        original_file_name: Option<&str>,
+    ) -> anyhow::Result<OutputPlan> {
+        let dir = self
+            .path
+            .join(user_id.to_string())
+            .join(format!("{:04}", created_at.year()))
+            .join(format!("{:02}", created_at.month()));
+        self.ownership.create_dir_all(&dir)?;
 
-    Ok(OutputPlan {
-        dir,
-        file_name,
-        path,
-    })
+        let desired = desired_file_name(task_id, media_kind, mime_type, original_file_name);
+        let (file_name, path) = unique_path(&dir, &desired);
+
+        Ok(OutputPlan {
+            dir,
+            file_name,
+            path,
+        })
+    }
 }
 
 pub fn unique_path(dir: impl AsRef<Path>, desired_file_name: &str) -> (String, PathBuf) {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use teldown::config::AppConfigArgs;
 use teldown::db::{init_pool, recover_stale_downloading, run_migrations, RetryPolicy};
 use teldown::downloader::{run_workers, DownloaderConfig, RealFileDownloader};
+use teldown::ownership::OutputOwnership;
 use teldown::shutdown::{run_bot_api_shutdown_action, wait_for_shutdown_signal};
 use tokio_util::sync::CancellationToken;
 
@@ -20,10 +21,16 @@ async fn main() -> anyhow::Result<()> {
         retry_initial_seconds = config.retry_initial_seconds,
         retry_max_seconds = config.retry_max_seconds,
         shutdown_action = ?config.shutdown_bot_api_action,
+        output_uid = ?config.output_uid,
+        output_gid = ?config.output_gid,
         "starting teldown"
     );
 
-    tokio::fs::create_dir_all(&config.output_path).await?;
+    let output_ownership = OutputOwnership {
+        uid: config.output_uid,
+        gid: config.output_gid,
+    };
+    output_ownership.create_dir_all(&config.output_path)?;
     let pool = init_pool(&config.database_url).await?;
     run_migrations(&pool).await?;
     recover_stale_downloading(&pool, chrono::Utc::now().timestamp()).await?;
@@ -31,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
     let bot = teldown::bot::build_bot(&config.bot_token, &config.api_base_url)?;
     let downloader_config = DownloaderConfig {
         output_path: config.output_path.clone(),
+        output_ownership,
         api_base_url: config.api_base_url.clone(),
         bot_token: config.bot_token.clone(),
         local_bot_api: config.local_bot_api,

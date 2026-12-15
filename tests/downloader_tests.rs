@@ -8,9 +8,10 @@ use teldown::db::{
     NewTask, RetryPolicy, TaskStatus,
 };
 use teldown::downloader::{
-    process_one_task, run_workers, DownloaderConfig, FileDownloader, TelegramFile,
-    TelegramFileClient,
+    process_one_task, run_workers, DownloaderConfig, FileDownloader, RealFileDownloader,
+    TelegramFile, TelegramFileClient,
 };
+use teldown::ownership::OutputOwnership;
 use tokio_util::sync::CancellationToken;
 
 async fn test_pool() -> sqlx::SqlitePool {
@@ -47,6 +48,7 @@ fn new_task(file_size: Option<i64>) -> NewTask {
 fn config(output_path: PathBuf, local_bot_api: bool) -> DownloaderConfig {
     DownloaderConfig {
         output_path,
+        output_ownership: OutputOwnership::default(),
         api_base_url: "http://127.0.0.1:8081".to_string(),
         bot_token: "123:abc".to_string(),
         local_bot_api,
@@ -58,6 +60,135 @@ fn config(output_path: PathBuf, local_bot_api: bool) -> DownloaderConfig {
         },
         remote_file_limit_bytes: 20 * 1024 * 1024,
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_copy_sets_output_ownership_without_changing_the_source() {
+    use std::os::unix::fs::MetadataExt;
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(Some(5))).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.mp4");
+    std::fs::write(&source, b"media").unwrap();
+    let initial = source.metadata().unwrap();
+    let mut cfg = config(dir.path().join("downloads"), true);
+    cfg.output_ownership = common::output_ownership(&source);
+    let telegram = FakeTelegram {
+        file: TelegramFile {
+            path: source.display().to_string(),
+            size: Some(5),
+        },
+    };
+
+    process_one_task(
+        &pool,
+        &cfg,
+        &telegram,
+        Arc::new(RealFileDownloader::default()),
+    )
+    .await
+    .unwrap();
+
+    let updated = get_user_task(&pool, 100, task.id).await.unwrap().unwrap();
+    assert_eq!(updated.status, TaskStatus::Completed);
+    let path = PathBuf::from(updated.output_path.unwrap());
+    let metadata = path.metadata().unwrap();
+    assert_eq!(metadata.uid(), cfg.output_ownership.uid.unwrap());
+    assert_eq!(metadata.gid(), cfg.output_ownership.gid.unwrap());
+    for relative in ["", "100", "100/2026", "100/2026/07"] {
+        let metadata = cfg.output_path.join(relative).metadata().unwrap();
+        assert_eq!(metadata.uid(), cfg.output_ownership.uid.unwrap());
+        assert_eq!(metadata.gid(), cfg.output_ownership.gid.unwrap());
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"media");
+    assert_eq!(source.metadata().unwrap().uid(), initial.uid());
+    assert_eq!(source.metadata().unwrap().gid(), initial.gid());
+    assert_eq!(std::fs::read(&source).unwrap(), b"media");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn both_http_paths_set_output_ownership() {
+    use std::os::unix::fs::MetadataExt;
+    for local_bot_api in [false, true] {
+        let pool = test_pool().await;
+        let task = insert_task(&pool, new_task(Some(4))).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path().join("downloads"), local_bot_api);
+        cfg.output_ownership = common::output_ownership(dir.path());
+        let month = cfg.output_path.join("100/2026/07");
+        std::fs::create_dir_all(&month).unwrap();
+        let existing = month.join("clip.mp4");
+        std::fs::write(&existing, b"previous download").unwrap();
+        let existing_metadata = existing.metadata().unwrap();
+        let directory_metadata = month.metadata().unwrap();
+        let telegram = FakeTelegram {
+            file: TelegramFile {
+                path: "videos/file.mp4".to_string(),
+                size: Some(4),
+            },
+        };
+
+        process_one_task(&pool, &cfg, &telegram, Arc::new(FakeDownloader::default()))
+            .await
+            .unwrap();
+
+        let updated = get_user_task(&pool, 100, task.id).await.unwrap().unwrap();
+        assert_eq!(updated.status, TaskStatus::Completed);
+        let path = PathBuf::from(updated.output_path.unwrap());
+        assert_eq!(path.file_name().unwrap(), "clip (1).mp4");
+        let metadata = path.metadata().unwrap();
+        assert_eq!(metadata.uid(), cfg.output_ownership.uid.unwrap());
+        assert_eq!(metadata.gid(), cfg.output_ownership.gid.unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"http");
+        assert_eq!(std::fs::read(&existing).unwrap(), b"previous download");
+        assert_eq!(existing.metadata().unwrap().uid(), existing_metadata.uid());
+        assert_eq!(existing.metadata().unwrap().gid(), existing_metadata.gid());
+        assert_eq!(month.metadata().unwrap().uid(), directory_metadata.uid());
+        assert_eq!(month.metadata().unwrap().gid(), directory_metadata.gid());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ownership_failure_retries_the_task_before_publishing_the_file() {
+    use std::os::unix::fs::MetadataExt;
+    let pool = test_pool().await;
+    let task = insert_task(&pool, new_task(Some(4))).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    if dir.path().metadata().unwrap().uid() == 0 {
+        return; // The permission failure requires an unprivileged process.
+    }
+    let root_metadata = dir.path().metadata().unwrap();
+    let month = dir.path().join("100/2026/07");
+    std::fs::create_dir_all(&month).unwrap();
+    let mut cfg = config(dir.path().to_path_buf(), false);
+    cfg.output_ownership = OutputOwnership {
+        uid: Some(0),
+        gid: None,
+    };
+    let telegram = FakeTelegram {
+        file: TelegramFile {
+            path: "videos/file.mp4".to_string(),
+            size: Some(4),
+        },
+    };
+
+    process_one_task(&pool, &cfg, &telegram, Arc::new(FakeDownloader::default()))
+        .await
+        .unwrap();
+
+    let updated = get_user_task(&pool, 100, task.id).await.unwrap().unwrap();
+    assert_eq!(updated.status, TaskStatus::RetryPending);
+    assert_eq!(updated.retry_count, 1);
+    assert!(updated.output_path.is_none());
+    assert!(!month.join("clip.mp4").exists());
+    assert!(month.join("clip.mp4.part").exists());
+    let error = latest_task_error(&pool, task.id).await.unwrap().unwrap();
+    assert_eq!(error.error_kind, "filesystem");
+    assert!(error.error_message.contains("ownership"));
+    assert_eq!(dir.path().metadata().unwrap().uid(), root_metadata.uid());
 }
 
 #[derive(Clone)]
@@ -392,3 +523,4 @@ async fn retries_get_file_when_readable_local_source_disappears_during_copy() {
     assert_eq!(downloader.local_copies(), 2);
     assert_eq!(downloader.http_downloads(), 0);
 }
+mod common;

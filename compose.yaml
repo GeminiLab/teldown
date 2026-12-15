@@ -38,6 +38,8 @@ services:
       - close
     environment:
       - RUST_LOG=info
+      - TELDOWN_OUTPUT_UID
+      - TELDOWN_OUTPUT_GID
     depends_on:
       - bot-api
     secrets:

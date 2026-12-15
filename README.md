@@ -58,6 +58,8 @@ Shutdown behavior is explicit:
 --bot-token-file <PATH>           Read Telegram bot token from a file
 --database-url <URL>              SQLite URL, default sqlite://teldown.db
 --output-path <PATH>              Root output directory, default ./downloads
+--output-uid <UID>                Owner UID for new output directories and files; also reads TELDOWN_OUTPUT_UID
+--output-gid <GID>                Owner GID for new output directories and files; also reads TELDOWN_OUTPUT_GID
 --api-base-url <URL>              Bot API base URL, default https://api.telegram.org
 --local-bot-api                   Enable Local Bot API Server behavior
 --concurrency <N>                 Downloader worker count, default 2
@@ -70,6 +72,14 @@ Shutdown behavior is explicit:
 Retry delays double after each failed attempt. The effective initial delay is `max(0, --retry-initial-seconds)`, and the effective cap is `max(initial delay, --retry-max-seconds)`. For example, an initial delay of 120 seconds and a configured cap of 60 seconds produce a delay of 120 seconds for every retry. With the defaults, delays are 60, 120, 240 seconds, and so on up to one hour. `--max-retries 12` allows up to twelve retries after the initial attempt. `/retry <id>` manually requeues one of your failed tasks and resets its retry count; its previous error records are kept.
 
 The bot token can come from `--bot-token`, `TELOXIDE_TOKEN`, or `--bot-token-file`; a non-empty CLI/environment token takes precedence over the token file. Prefer the token file or environment variable to avoid exposing the token in process arguments.
+
+On Unix, `--output-uid` and `--output-gid` set numeric ownership for newly created output directories and downloaded files. Each option is independent, CLI values override the corresponding environment variable, and an unset option preserves the filesystem's default ownership. IDs must be between 0 and 4294967294. For example:
+
+```bash
+teldown --bot-token-file .secrets/.bot_key --output-uid 1000 --output-gid 1000
+```
+
+Ownership is set on each `.part` file after downloading or copying and before renaming it to the final filename. An ownership error follows the normal task retry policy. Existing directories and completed files keep their ownership; the bot does not scan or recursively chown historical downloads. These options do not change the bot's process identity, SQLite ownership, or Bot API cache ownership, and do not configure permission modes. The bot needs permission to assign the requested IDs, typically root or `CAP_CHOWN` on Linux; ownership options are rejected on non-Unix platforms.
 
 Logs use `tracing` and can be filtered with `RUST_LOG`:
 
@@ -101,6 +111,15 @@ Provide these files before starting Compose:
 ```
 
 `bot-api` runs Telegram's Bot API Server in local mode. `bot` connects to `http://bot-api:8081`, reads the bot token from the Compose secret, stores SQLite data in `./data/db`, and writes completed downloads to `./data/downloads`. The Bot API data and temporary volumes are mounted read-only in the bot container at the same absolute paths used by the server, so teldown can copy files returned by `getFile` without changing the server-owned cache.
+
+To assign new downloads to a host user and group, put their numeric IDs in a `.env` file next to `compose.yaml`, or export these variables in the shell before invoking Compose:
+
+```dotenv
+TELDOWN_OUTPUT_UID=1000
+TELDOWN_OUTPUT_GID=1000
+```
+
+Compose passes these optional variables to `bot`; omit either variable to preserve its default ownership. The container continues to run with its existing identity so its database and Local Bot API access are preserved.
 
 The workflow publishes when a `vMAJOR.MINOR.PATCH` tag with a lowercase ASCII `v` prefix is pushed; the first release tag is `v0.1.0`. Both images receive that version tag and `latest`. To pin a release instead of tracking `latest`, change the image tags in `compose.yaml` to the desired version. The Bot API source version and pinned source revisions are recorded in `docker/bot-api/version.env`.
 

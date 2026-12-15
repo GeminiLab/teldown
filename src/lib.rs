@@ -4,5 +4,6 @@ pub mod config;
 pub mod db;
 pub mod downloader;
 pub mod media;
+pub mod ownership;
 pub mod paths;
 pub mod shutdown;

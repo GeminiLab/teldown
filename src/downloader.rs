@@ -1,5 +1,6 @@
 use crate::db::{self, RetryPolicy, TaskRecord};
-use crate::paths::{plan_output_path, MediaKindForPath};
+use crate::ownership::OutputOwnership;
+use crate::paths::{MediaKindForPath, OutputDirectory};
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -18,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug, Clone)]
 pub struct DownloaderConfig {
     pub output_path: PathBuf,
+    pub output_ownership: OutputOwnership,
     pub api_base_url: String,
     pub bot_token: String,
     pub local_bot_api: bool,
@@ -226,8 +228,11 @@ where
     let created_at = DateTime::<Utc>::from_timestamp(task.created_at, 0)
         .ok_or_else(|| anyhow!("invalid task created_at: {}", task.created_at))?;
     let media_kind = media_kind_for_path(&task.media_kind);
-    let output = plan_output_path(
-        &config.output_path,
+    let output = OutputDirectory {
+        path: &config.output_path,
+        ownership: config.output_ownership,
+    }
+    .plan_output_path(
         task.added_by_user_id,
         created_at,
         task.id,
@@ -260,15 +265,7 @@ where
                 );
                 match downloader.copy_local(&local_path, &part_path).await {
                     Ok(()) => {
-                        tokio::fs::rename(&part_path, &output.path)
-                            .await
-                            .with_context(|| {
-                                format!(
-                                    "rename {} to {}",
-                                    part_path.display(),
-                                    output.path.display()
-                                )
-                            })?;
+                        finish_download(&part_path, &output.path, config.output_ownership).await?;
                         tracing::info!(
                             task_id = task.id,
                             output_path = %output.path.display(),
@@ -296,15 +293,7 @@ where
         let url = file_url(config, &file_path)?;
         tracing::info!(task_id = task.id, url = %url, "downloading via HTTP fallback");
         downloader.download_http(url.as_str(), &part_path).await?;
-        tokio::fs::rename(&part_path, &output.path)
-            .await
-            .with_context(|| {
-                format!(
-                    "rename {} to {}",
-                    part_path.display(),
-                    output.path.display()
-                )
-            })?;
+        finish_download(&part_path, &output.path, config.output_ownership).await?;
         return Ok(output_tuple(output));
     }
 
@@ -312,16 +301,25 @@ where
     let url = file_url(config, &file.path)?;
     tracing::info!(task_id = task.id, url = %url, "downloading via HTTP");
     downloader.download_http(url.as_str(), &part_path).await?;
-    tokio::fs::rename(&part_path, &output.path)
+    finish_download(&part_path, &output.path, config.output_ownership).await?;
+    Ok(output_tuple(output))
+}
+
+async fn finish_download(
+    part_path: &Path,
+    output_path: &Path,
+    ownership: OutputOwnership,
+) -> anyhow::Result<()> {
+    ownership.apply(part_path)?;
+    tokio::fs::rename(part_path, output_path)
         .await
         .with_context(|| {
             format!(
                 "rename {} to {}",
                 part_path.display(),
-                output.path.display()
+                output_path.display()
             )
-        })?;
-    Ok(output_tuple(output))
+        })
 }
 
 fn is_not_found_error(error: &anyhow::Error) -> bool {
@@ -421,7 +419,9 @@ fn file_url(config: &DownloaderConfig, file_path: &str) -> anyhow::Result<Url> {
 
 fn classify_error(error: &anyhow::Error) -> &'static str {
     let message = error.to_string();
-    if is_not_found_error(error) || message.contains("local") || message.contains("copy") {
+    if message.contains("ownership") {
+        "filesystem"
+    } else if is_not_found_error(error) || message.contains("local") || message.contains("copy") {
         "local_file"
     } else if message.contains("database") {
         "database"

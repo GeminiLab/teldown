@@ -23,6 +23,14 @@ pub struct AppConfigArgs {
     #[arg(long, default_value = "./downloads")]
     pub output_path: PathBuf,
 
+    /// Numeric owner UID for new output directories and downloaded files.
+    #[arg(long, env = "TELDOWN_OUTPUT_UID", value_parser = parse_output_id)]
+    pub output_uid: Option<u32>,
+
+    /// Numeric owner GID for new output directories and downloaded files.
+    #[arg(long, env = "TELDOWN_OUTPUT_GID", value_parser = parse_output_id)]
+    pub output_gid: Option<u32>,
+
     #[arg(long, default_value = "https://api.telegram.org")]
     pub api_base_url: String,
 
@@ -52,6 +60,8 @@ pub struct AppConfig {
 
     pub database_url: String,
     pub output_path: PathBuf,
+    pub output_uid: Option<u32>,
+    pub output_gid: Option<u32>,
     pub api_base_url: String,
     pub local_bot_api: bool,
     pub concurrency: usize,
@@ -63,6 +73,11 @@ pub struct AppConfig {
 
 impl AppConfigArgs {
     pub async fn finalize(self) -> anyhow::Result<AppConfig> {
+        #[cfg(not(unix))]
+        if self.output_uid.is_some() || self.output_gid.is_some() {
+            anyhow::bail!("output UID/GID ownership is only supported on Unix");
+        }
+
         let bot_token = match (self.bot_token, self.bot_token_file.as_ref()) {
             (Some(token), _) if !token.trim().is_empty() => token,
             (_, Some(path)) => tokio::fs::read_to_string(path)
@@ -85,6 +100,8 @@ impl AppConfigArgs {
             bot_token_file: self.bot_token_file,
             database_url: self.database_url,
             output_path: self.output_path,
+            output_uid: self.output_uid,
+            output_gid: self.output_gid,
             api_base_url: self.api_base_url,
             local_bot_api: self.local_bot_api,
             concurrency: self.concurrency,
@@ -93,6 +110,13 @@ impl AppConfigArgs {
             retry_max_seconds: self.retry_max_seconds,
             shutdown_bot_api_action: self.shutdown_bot_api_action,
         })
+    }
+}
+
+fn parse_output_id(value: &str) -> Result<u32, String> {
+    match value.parse::<u32>() {
+        Ok(id) if id != u32::MAX => Ok(id),
+        _ => Err("expected a numeric ID between 0 and 4294967294".to_string()),
     }
 }
 
