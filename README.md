@@ -121,7 +121,7 @@ TELDOWN_OUTPUT_GID=1000
 
 Compose passes these optional variables to `bot`; omit either variable to preserve its default ownership. The container continues to run with its existing identity so its database and Local Bot API access are preserved.
 
-The workflow publishes when a `vMAJOR.MINOR.PATCH` tag with a lowercase ASCII `v` prefix is pushed; the first release tag is `v0.1.0`. Both images receive that version tag and `latest`. To pin a release instead of tracking `latest`, change the image tags in `compose.yaml` to the desired version. The Bot API source version and pinned source revisions are recorded in `docker/bot-api/version.env`.
+The workflow publishes when a `vMAJOR.MINOR.PATCH` tag with a lowercase ASCII `v` prefix is pushed. Both images receive that version tag (for example, `v0.2.0`) and `latest`. To pin a release instead of tracking `latest`, change the image tags in `compose.yaml` to the desired version. The Bot API source version and pinned source revisions are recorded in `docker/bot-api/version.env`. See [CHANGELOG.md](CHANGELOG.md) for release notes and upgrade guidance.
 
 On the first successful publish, set both GHCR packages to Public in their package settings before pulling them without authentication.
 
