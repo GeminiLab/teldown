@@ -163,6 +163,9 @@ The bot replies to unsupported media in private chats, but stays quiet about uns
 Run tests and lint checks with:
 
 ```bash
-cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+cargo +stable test --locked --all-features
+cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+cargo +stable fmt --all -- --check
 ```
+
+GitHub CI runs these checks in parallel on stable Rust for branch pushes and pull requests, and can also be triggered manually. Cargo builds use four parallel jobs, with separate dependency and build caches for tests and Clippy.
